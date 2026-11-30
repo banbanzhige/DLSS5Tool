@@ -1,6 +1,13 @@
 # 打包轻量化记录与索引
 
-## v3.1.6 — 2026-11-22 · 已验收并上传 GitHub 草稿，未公开发布
+## v3.1.7 — 2026-11-30 · 已验收并上传 GitHub 草稿，未公开发布
+
+- 本地构建提交 `33a8232`（未自动推送，待维护者授权同步 `origin/main`）；GitHub 草稿 ID `463367066`（7 个必需附件，合计 7,321,482,274 字节）已全部上传，远端大小/SHA256 与正文核验通过，保留草稿（本地候选分发声明保持不变）。
+- 输出 `<release_root>/v3.1.7/editions/`，`--check-upload` 通过；已纳入新版 `runtime/vsr_host.dll`（SHA256 `7ac4df9d…`）、SDR BT.709 色彩标签修复、无损 PNG 图片序列导出（含 HDR `cICP` 与逐帧 ICC）及 16-bit SDR PNG 导入支持；复用已验证只读光流组件。
+- 正式 `v3.1.6` 线上 7 个附件摘要与本地基线逐字节一致；`v3.1.6 → v3.1.7` lite（16,718,821 B）/ full（16,969,209 B）均由 `v3.1.6` 旧冻结更新助手在临时副本中真实升级至 `complete`。冻结 `lite` 与升级后的 `full` EXE 实机均通过 `--selftest` 与 `--vsr-selftest`。
+- 三形态 CRC、分卷重组、`full = lite + addon` 精确叠加与三份更新说明一致；新基线已登记至 `packaging/update-policy.json`，可重建构建中间产物与升级副本已安全清理（E 盘末次清理释放约 11.56 GiB）。详见 [v3.1.7 打包记录](V317_PACKAGING_20261130.md)。
+
+## v3.1.6 — 2026-11-22 · 已正式发布（原草稿验收记录保留）
 
 - 构建提交 `9714c60` 已按维护者授权推送至 `origin/main`；GitHub 草稿 ID `454597953`（7 个必需附件，合计 7,337,157,270 字节）已全部上传，远端大小/SHA256、正文与构建提交核验通过，保留草稿（本地候选分发声明保持不变）。
 - 输出 `<release_root>/v3.1.6/editions/`，`--check-upload` 通过；已重编 `native/host_v2/dlssnr_host_v2.cpp` 为新版 `runtime/dlssnr_host_v2.dll`（SHA256 `c37ce9ba…`，旧版已备份）并在 RTX 4070 SUPER 通过 4 阶段热切与输出缓冲守卫复核；复用已验证只读光流组件。

@@ -70,6 +70,10 @@
     {
       "version": "v3.1.6",
       "packages": "{release_root}/v3.1.6/editions"
+    },
+    {
+      "version": "v3.1.7",
+      "packages": "{release_root}/v3.1.7/editions"
     }
   ]
 }
