@@ -37,13 +37,14 @@ Each queued job stores the settings active when it was added. Later adjustments 
 
 ### Image sequences
 
-Under **Queue → Add image sequence**, select one frame to include the full consecutively numbered sequence in its folder, or select multiple frames from the same sequence to import only the selected consecutive range. Other complete sequences in the folder are listed for you to opt in. Frames must have matching prefixes, suffixes, extensions and dimensions. Set the source frame rate and **Input image color**; each sequence becomes one silent video job supporting enhancement, super-resolution and frame generation.
+Under **Queue → Add image sequence**, select one frame to include the full consecutively numbered sequence in its folder, or select multiple frames from the same sequence to import only the selected consecutive range. Other complete sequences in the folder are listed for you to opt in. Frames must have matching prefixes, suffixes, extensions and dimensions. Set the source frame rate and **Input image color**; each sequence becomes one silent temporal job supporting enhancement, super-resolution, optical flow guidance and frame generation.
 
-- **SDR / sRGB**: 8-bit, three-channel RGB PNG/JPG (default).
-- **HDR / PQ or HLG / BT.2020**: 16-bit, three-channel RGB PNG, already encoded with the selected transfer function. RGB values use the full 0–65535 range. The explicit selection defines interpretation; embedded ICC profiles are not automatically detected or converted.
+- **SDR / sRGB (8-bit / 16-bit)**: supports 8-bit three-channel RGB PNG/JPG (default) and explicitly declared 16-bit three-channel SDR RGB PNG (`SDR / sRGB (16-bit RGB PNG)`).
+- **HDR / PQ or HLG / BT.2020**: 16-bit, three-channel RGB PNG, already encoded with the selected transfer function. RGB values use the full 0–65535 range. The explicit selection defines interpretation; when a non-sRGB embedded ICC profile (such as Display P3 or Adobe RGB) is detected, the import dialog displays a notice.
 - 16-bit does not imply HDR. Linear data, other gamuts, grayscale and alpha images cannot be imported directly under this HDR contract. EXR/TIFF HDR sequences are not supported yet.
+- **Export as image sequence or standard BT.709 video**: choose **Image sequence (lossless PNG)** in the container selector (or **Match input** for an image-sequence job) to write lossless PNG frames into a new output directory (8-bit PNG preserving SDR ICC profiles, or 16-bit RGB PNG when HDR high-precision processing is enabled). Without frame generation, original frame numbers are preserved for direct round-tripping in Premiere Pro, After Effects, or DaVinci Resolve. When exporting MP4/MOV/MKV, SDR video is explicitly converted using BT.709 and tagged with complete BT.709 color metadata to prevent BT.601→BT.709 color shifts in NLEs.
 - Enable **HDR high-precision processing** to retain HDR on export; disabling it maps to SDR. Previews are always SDR and do not certify HDR display brightness.
-- Originals are not copied or modified. Re-import after moving, replacing or changing source pictures. Existing SDR sequence records remain compatible; HDR records require a build supporting this feature.
+- Originals are not copied or modified. Re-import after moving, replacing or changing source pictures. Existing SDR sequence records remain compatible; 16-bit (HDR / 16-bit SDR) records require a build supporting this feature.
 
 ## Optional optical flow
 
