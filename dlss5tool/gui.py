@@ -29,6 +29,7 @@ import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
 from tkinter import ttk, filedialog, messagebox, scrolledtext
 from dlss5tool.image_sequence import ImageSequence, is_sequence, open_capture, output_source
+from dlss5tool.sequence_export import is_sequence_output_container
 
 import cv2
 import numpy as np
@@ -87,9 +88,10 @@ from dlss5tool.super_resolution import (
     validate_dimensions as validate_super_resolution_dimensions, SuperResolutionError,
 )
 from dlss5tool.video_export import (
-    FFmpegHDRVideoReader, compose_hdr_frame, resize_original,
-    compose_output_frame, find_ffmpeg, output_container_extension,
-    probe_video_stream, resolve_output_container, tone_map_hdr_preview,
+    FFmpegHDRVideoReader, OUTPUT_CONTAINER_EXTENSIONS, compose_hdr_frame,
+    resize_original, compose_output_frame, find_ffmpeg,
+    output_container_extension, probe_video_stream, resolve_output_container,
+    tone_map_hdr_preview,
 )
 from dlss5tool.gpu_export_runtime import create_video_writer as FFmpegVideoWriter
 from dlss5tool.video_timeline import inspect_video_timeline
@@ -146,12 +148,16 @@ OUTPUT_CONTAINER_CHOICES = {
     tr("container.mp4"): "mp4",
     "MKV": "mkv",
     "MOV": "mov",
+    tr("container.png_sequence"): "png_sequence",
     tr("container.source"): "source",
 }
 OUTPUT_CONTAINER_NAMES = {
     value: name for name, value in OUTPUT_CONTAINER_CHOICES.items()
 }
-OUTPUT_CONTAINER_LABELS = {"mp4": "MP4", "mkv": "MKV", "mov": "MOV"}
+OUTPUT_CONTAINER_LABELS = {
+    "mp4": "MP4", "mkv": "MKV", "mov": "MOV",
+    "png_sequence": tr("container.png_sequence_short"),
+}
 OUTPUT_RESOLUTION_CHOICES = {
     tr("resolution.source"): "source",
     "2160p": "2160p",
@@ -2673,10 +2679,15 @@ class App(ManagedUpdateUI, ExportMemoryUI, QueueMemoryRecovery, GpuResourceGuard
             job.source_path, export.get("output_container", "mp4")
         )
         hdr_active = bool(export.get("hdr_mode") and (job.color_info or {}).get("is_hdr"))
-        codec = "HEVC10" if hdr_active else "H.264"
         fg = export.get('frame_generation_multiplier', 1)
         if fg in (2, 3, 4):
             scale_note += ' · ' + tr('status.frame_generation', scale=fg)
+        if is_sequence_output_container(container):
+            depth = "16-bit HDR" if hdr_active else "8-bit"
+            return (
+                f"{style} · {OUTPUT_CONTAINER_LABELS[container]} ({depth}){scale_note}"
+            )
+        codec = "HEVC10" if hdr_active else "H.264"
         return (
             f"{style} · {OUTPUT_CONTAINER_LABELS[container]}/{codec} · "
             f"{quality} · {mode}{scale_note}"
@@ -3027,15 +3038,26 @@ class App(ManagedUpdateUI, ExportMemoryUI, QueueMemoryRecovery, GpuResourceGuard
             expected_ext = os.path.splitext(job.source_path)[1].lower()
             if expected_ext not in IMAGE_ENCODE_EXTS:
                 expected_ext = ".png"
+            if os.path.splitext(job.output_path)[1].lower() == expected_ext:
+                return job.output_path
+            candidate = os.path.splitext(job.output_path)[0] + expected_ext
         else:
             container = resolve_output_container(
                 job.source_path,
                 (job.export_settings or {}).get("output_container", "mp4"),
             )
             expected_ext = output_container_extension(container)
-        if os.path.splitext(job.output_path)[1].lower() == expected_ext:
-            return job.output_path
-        candidate = os.path.splitext(job.output_path)[0] + expected_ext
+            current_ext = os.path.splitext(job.output_path)[1].lower()
+            video_exts = set(OUTPUT_CONTAINER_EXTENSIONS.values())
+            if expected_ext:
+                if current_ext == expected_ext:
+                    return job.output_path
+                base = os.path.splitext(job.output_path)[0] if current_ext in video_exts else job.output_path
+                candidate = base + expected_ext
+            else:
+                if current_ext not in video_exts:
+                    return job.output_path
+                candidate = os.path.splitext(job.output_path)[0]
         return self._unique_target_path(
             candidate,
             reserved=[
@@ -3155,7 +3177,10 @@ class App(ManagedUpdateUI, ExportMemoryUI, QueueMemoryRecovery, GpuResourceGuard
                 else:
                     metadata, color_info = self._probe_queue_media(path)
                 effective_export = dict(export_settings)
-                if is_sequence(path):
+                resolved_job_container = resolve_output_container(
+                    path, effective_export.get("output_container", "mp4")
+                ) if media_kind == "video" else ""
+                if is_sequence(path) or is_sequence_output_container(resolved_job_container):
                     effective_export['mode'] = 'single'
                 if (
                     media_kind == "video"
@@ -3260,7 +3285,10 @@ class App(ManagedUpdateUI, ExportMemoryUI, QueueMemoryRecovery, GpuResourceGuard
                 continue
             job.settings = dict(settings)
             job.export_settings = dict(export_settings)
-            if is_sequence(job.source_path):
+            resolved_job_container = resolve_output_container(
+                job.source_path, job.export_settings.get("output_container", "mp4")
+            ) if job.media_kind == "video" else ""
+            if is_sequence(job.source_path) or is_sequence_output_container(resolved_job_container):
                 job.export_settings['mode'] = 'single'
             if (
                 job.media_kind == "video"
@@ -5745,12 +5773,18 @@ class App(ManagedUpdateUI, ExportMemoryUI, QueueMemoryRecovery, GpuResourceGuard
         effective_hdr = bool(export['hdr_mode'] and color.get('is_hdr'))
         sequence_active = bool(getattr(self, 'video', None) and is_sequence(self.video))
         video_controls_enabled = not self._is_image
-        if (effective_hdr or super_resolution_enabled or fg_enabled or sequence_active) and export['mode'] == 'parallel':
+        resolved_container = (
+            resolve_output_container(self.video or "", export.get("output_container", "mp4"))
+            if video_controls_enabled else ""
+        )
+        sequence_output = is_sequence_output_container(resolved_container)
+        video_encoding_enabled = video_controls_enabled and not sequence_output
+        if (effective_hdr or super_resolution_enabled or fg_enabled or sequence_active or sequence_output) and export['mode'] == 'parallel':
             self._export_settings['v_mode'].set(EXPORT_MODE_NAMES['single'])
             export['mode'] = 'single'
         state = (
             "normal"
-            if video_controls_enabled and export['mode'] == 'parallel'
+            if video_encoding_enabled and export['mode'] == 'parallel'
             and not effective_hdr and not super_resolution_enabled and not fg_enabled
             else "disabled"
         )
@@ -5760,7 +5794,7 @@ class App(ManagedUpdateUI, ExportMemoryUI, QueueMemoryRecovery, GpuResourceGuard
             state="normal" if video_controls_enabled else "disabled"
         )
         self._export_settings['w_mode'].config(
-            state="disabled" if self._is_image or effective_hdr or super_resolution_enabled or fg_enabled or sequence_active else "readonly"
+            state="disabled" if self._is_image or effective_hdr or super_resolution_enabled or fg_enabled or sequence_active or sequence_output else "readonly"
         )
         self._export_settings['w_super_resolution'].config(state="readonly")
         if 'w_frame_generation' in self._export_settings:
@@ -5769,21 +5803,21 @@ class App(ManagedUpdateUI, ExportMemoryUI, QueueMemoryRecovery, GpuResourceGuard
             state="readonly" if video_controls_enabled else "disabled"
         )
         self._export_settings['w_nvenc_preset'].config(
-            state="readonly" if video_controls_enabled else "disabled"
+            state="readonly" if video_encoding_enabled else "disabled"
         )
         self._set_ttk_enabled(self._export_settings['w_hdr'], video_controls_enabled)
         self._export_settings['w_output_resolution'].config(
             state="readonly" if video_controls_enabled and not super_resolution_enabled else "disabled"
         )
         self._export_settings['w_rate_control'].config(
-            state="readonly" if video_controls_enabled else "disabled"
+            state="readonly" if video_encoding_enabled else "disabled"
         )
         custom_enabled = (
             video_controls_enabled and not super_resolution_enabled
             and export['output_resolution'] == 'custom'
         )
-        quality_enabled = video_controls_enabled and export['rate_control'] == 'quality'
-        bitrate_enabled = video_controls_enabled and export['rate_control'] == 'bitrate'
+        quality_enabled = video_encoding_enabled and export['rate_control'] == 'quality'
+        bitrate_enabled = video_encoding_enabled and export['rate_control'] == 'bitrate'
         for key in ('w_custom_label', 'w_custom_width', 'w_custom_height'):
             self._set_ttk_enabled(self._export_settings[key], custom_enabled)
         self._set_grid_visible(self._export_settings['w_custom_label'], custom_enabled)
@@ -5813,7 +5847,12 @@ class App(ManagedUpdateUI, ExportMemoryUI, QueueMemoryRecovery, GpuResourceGuard
                 self.video or "", export.get("output_container", "mp4"),
             )
             parts.append(OUTPUT_CONTAINER_LABELS.get(container, "MP4"))
-            if color.get("is_hdr") and export["hdr_mode"]:
+            if is_sequence_output_container(container):
+                parts.append(
+                    tr("sequence.output_hdr16") if (color.get("is_hdr") and export["hdr_mode"])
+                    else tr("sequence.output_sdr8")
+                )
+            elif color.get("is_hdr") and export["hdr_mode"]:
                 parts.append("HEVC Main10")
             else:
                 parts.append("H.264")
@@ -5828,10 +5867,11 @@ class App(ManagedUpdateUI, ExportMemoryUI, QueueMemoryRecovery, GpuResourceGuard
                 )
             if output_width > 0 and output_height > 0:
                 parts.append(f"{output_width}×{output_height}")
-            if export["rate_control"] == "quality":
-                parts.append(QUALITY_PROFILE_NAMES.get(export["quality_profile"], tr("quality.balanced")))
-            else:
-                parts.append(f"{export['video_bitrate_mbps']:g} Mbps")
+            if not is_sequence_output_container(container):
+                if export["rate_control"] == "quality":
+                    parts.append(QUALITY_PROFILE_NAMES.get(export["quality_profile"], tr("quality.balanced")))
+                else:
+                    parts.append(f"{export['video_bitrate_mbps']:g} Mbps")
             if super_resolution_enabled:
                 parts.append(tr("queue.upscale", scale=super_resolution_scale))
         if not self.video:
@@ -5855,25 +5895,34 @@ class App(ManagedUpdateUI, ExportMemoryUI, QueueMemoryRecovery, GpuResourceGuard
         else:
             hint.grid_remove()
         if hasattr(self, "_export_summary"):
-            if export.get("rate_control") == "bitrate":
-                current = f"{export.get('video_bitrate_mbps', 20):g} Mbps"
-            else:
-                current = QUALITY_PROFILE_NAMES.get(
-                    export.get("quality_profile"), tr("quality.balanced"),
-                )
-            preset_name = NVENC_PRESET_NAMES.get(
-                export.get("nvenc_preset"), tr("preset.p7"),
-            )
-            try:
-                for marker in ('（推荐）', '(Recommended)', '(recommended)'):
-                    current = current.replace(marker, '').strip()
-                    preset_name = preset_name.replace(marker, '').strip()
-                note = f"{current} · {preset_name}"
+            if sequence_output:
+                note = tr("sequence.output_hdr16") if effective_hdr else tr("sequence.output_sdr8")
                 if fg_enabled and export['frame_generation_multiplier'] > 2:
                     note += ' · ' + tr('frame_generation.experimental')
-                self._export_summary.config(text=note)
-            except Exception:
-                pass
+                try:
+                    self._export_summary.config(text=note)
+                except Exception:
+                    pass
+            else:
+                if export.get("rate_control") == "bitrate":
+                    current = f"{export.get('video_bitrate_mbps', 20):g} Mbps"
+                else:
+                    current = QUALITY_PROFILE_NAMES.get(
+                        export.get("quality_profile"), tr("quality.balanced"),
+                    )
+                preset_name = NVENC_PRESET_NAMES.get(
+                    export.get("nvenc_preset"), tr("preset.p7"),
+                )
+                try:
+                    for marker in ('（推荐）', '(Recommended)', '(recommended)'):
+                        current = current.replace(marker, '').strip()
+                        preset_name = preset_name.replace(marker, '').strip()
+                    note = f"{current} · {preset_name}"
+                    if fg_enabled and export['frame_generation_multiplier'] > 2:
+                        note += ' · ' + tr('frame_generation.experimental')
+                    self._export_summary.config(text=note)
+                except Exception:
+                    pass
         for key, widget in getattr(self, "_export_quick_fields", {}).items():
             main = self._export_settings.get(key)
             if main is None:
@@ -10232,9 +10281,9 @@ class App(ManagedUpdateUI, ExportMemoryUI, QueueMemoryRecovery, GpuResourceGuard
     @staticmethod
     def _unique_output_path(source_path, ext=".mp4"):
         """Choose a new output name without overwriting an earlier export."""
-        if not ext:
+        if ext is None:
             ext = ".mp4"
-        if not ext.startswith("."):
+        if ext and not ext.startswith("."):
             ext = "." + ext
         stem = os.path.splitext(output_source(source_path))[0] + "_dlss"
         candidate = stem + ext
@@ -10349,6 +10398,8 @@ class App(ManagedUpdateUI, ExportMemoryUI, QueueMemoryRecovery, GpuResourceGuard
     def _remove_partial_export(out_path):
         if not out_path or not os.path.exists(out_path):
             return True
+        if os.path.isdir(out_path):
+            return True  # Sequence writers publish atomically; never delete existing folders.
         try:
             os.remove(out_path)
             return True
@@ -11039,12 +11090,13 @@ class App(ManagedUpdateUI, ExportMemoryUI, QueueMemoryRecovery, GpuResourceGuard
         }
         if saved_fg_multiplier is not None:
             export_settings['frame_generation_multiplier'] = saved_fg_multiplier
-        if is_sequence(source_path):
-            export_settings['mode'] = 'single'
         color_info = dict(color_info or {})
         resolved_container = resolve_output_container(
             source_path, export_settings.get("output_container", "mp4")
         )
+        sequence_output = is_sequence_output_container(resolved_container)
+        if is_sequence(source_path) or sequence_output:
+            export_settings['mode'] = 'single'
         export_settings["resolved_container"] = resolved_container
         output_extension = output_container_extension(resolved_container)
         n, fps, w, h = self._video_info(source_path, export_settings)
@@ -11107,7 +11159,7 @@ class App(ManagedUpdateUI, ExportMemoryUI, QueueMemoryRecovery, GpuResourceGuard
                 planned=(output_width, output_height),
             )
             return result
-        if super_resolution_scale > 1 or fg_multiplier > 1 or is_sequence(source_path):
+        if super_resolution_scale > 1 or fg_multiplier > 1 or is_sequence(source_path) or sequence_output:
             self._wait_play_dlss(timeout=3.0)
             self._close_super_resolution()
             self._close_live()
@@ -11148,7 +11200,7 @@ class App(ManagedUpdateUI, ExportMemoryUI, QueueMemoryRecovery, GpuResourceGuard
         try:
             self._cleanup_video_export()
             timeline = None
-            if fg_multiplier == 1 and super_resolution_scale == 1 and not is_sequence(source_path):
+            if fg_multiplier == 1 and super_resolution_scale == 1 and not is_sequence(source_path) and not sequence_output:
                 def inspect_progress(done, total):
                     self.set_progress(done, max(total, done), tr('status.inspect_timestamps'))
                     self.root.update()
@@ -11158,21 +11210,28 @@ class App(ManagedUpdateUI, ExportMemoryUI, QueueMemoryRecovery, GpuResourceGuard
                     progress=inspect_progress, **decode_options(export_settings),
                 )
                 n, fps = timeline.frames, float(timeline.rate)
-            if export_settings['rate_control'] == 'quality':
-                encoding_note = QUALITY_PROFILE_NAMES.get(
-                    export_settings['quality_profile'], "高质量（推荐）"
+            if sequence_output:
+                depth_note = tr("sequence.output_hdr16") if hdr_active else tr("sequence.output_sdr8")
+                self.logln(
+                    f"[导出] {OUTPUT_CONTAINER_LABELS[resolved_container]} · "
+                    f"输出 {output_width}×{output_height}；{depth_note}"
                 )
-                encoding_note = f"按画质 {encoding_note}"
             else:
-                encoding_note = f"目标码率 {export_settings['video_bitrate_mbps']:g} Mbps"
-                if export_settings['mode'] == 'parallel':
-                    encoding_note += "（并行分段近似）"
-            self.logln(
-                f"[导出] {OUTPUT_CONTAINER_LABELS[resolved_container]} · "
-                f"输出 {output_width}×{output_height}；{encoding_note}；"
-                f"编码速度 {export_settings['nvenc_preset']}"
-            )
-            if fg_multiplier > 1 or super_resolution_scale > 1 or is_sequence(source_path):
+                if export_settings['rate_control'] == 'quality':
+                    encoding_note = QUALITY_PROFILE_NAMES.get(
+                        export_settings['quality_profile'], "高质量（推荐）"
+                    )
+                    encoding_note = f"按画质 {encoding_note}"
+                else:
+                    encoding_note = f"目标码率 {export_settings['video_bitrate_mbps']:g} Mbps"
+                    if export_settings['mode'] == 'parallel':
+                        encoding_note += "（并行分段近似）"
+                self.logln(
+                    f"[导出] {OUTPUT_CONTAINER_LABELS[resolved_container]} · "
+                    f"输出 {output_width}×{output_height}；{encoding_note}；"
+                    f"编码速度 {export_settings['nvenc_preset']}"
+                )
+            if fg_multiplier > 1 or super_resolution_scale > 1 or is_sequence(source_path) or sequence_output:
                 if fg_multiplier > 1:
                     self.logln('[DLSSG] ' + tr('tooltip.frame_generation'))
                 result = self._export_frame_generated_video(source_path, out_path, settings, export_settings)
@@ -11372,9 +11431,14 @@ class App(ManagedUpdateUI, ExportMemoryUI, QueueMemoryRecovery, GpuResourceGuard
                 cleanup_message = str(cleanup)
                 error_message = (error_message + '\n' + cleanup_message
                                  if error_message else cleanup_message)
+        done_key = (
+            "sequence.exported_sequence" if sequence_output else
+            "sequence.exported" if is_sequence(source_path) else
+            "status.exported_audio"
+        )
         self._end_export_ui(
             success, out_path, tr("common.completed"),
-            tr("sequence.exported" if is_sequence(source_path) else "status.exported_audio", path=out_path) if success else None,
+            tr(done_key, path=out_path) if success else None,
             cancelled=cancelled,
             completed_items=exported_frames,
             error_message=error_message,

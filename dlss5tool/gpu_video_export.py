@@ -15,7 +15,8 @@ class NativeGpuVideoWriter:
                  hdr_ptx=None,
                  device_ordinal=0,use_nvenc=True,nvenc_preset='p5',hdr_metadata=None,
                  rate_control='quality',quality_profile='high',video_bitrate_mbps=20.0,
-                 output_size=None,codec='auto',cuda_session=None,device_input=False,source_video_start=None):
+                 output_size=None,codec='auto',cuda_session=None,device_input=False,source_video_start=None,
+                 sdr_color_space='bt709'):
         from dlss5tool.video_export import classify_color_info,resolve_encoder_size
         if use_nvenc is False:raise ValueError('GPU export was explicitly selected with software encoding')
         metadata=classify_color_info(hdr_metadata) if hdr_metadata else None
@@ -27,7 +28,10 @@ class NativeGpuVideoWriter:
         if codec not in (('auto','hevc') if self.is_hdr else ('auto','h264')):raise ValueError('Unsupported native codec contract')
         ow,oh=resolve_encoder_size(width,height,output_size)
         resize=output_size is not None and (ow,oh)!=(width,height)
-        self.frame_contract=frame_encoding_contract(width,height,fps,ow,oh,resize,metadata if self.is_hdr else None)
+        self.frame_contract=frame_encoding_contract(
+            width,height,fps,ow,oh,resize,metadata if self.is_hdr else None,
+            sdr_color_space=sdr_color_space,
+        )
         if resize:raise ValueError('GPU export scaling has not been accepted')
         self.codec='hevc' if self.is_hdr else 'h264'
         self.config=config_from_contract(self.frame_contract,ow,oh,codec=self.codec,

@@ -452,8 +452,12 @@ def export_video(source, output, *, multiplier=2, scale=1, enhance=False, settin
         view = int(config.get('output_view', 0))
         if view not in (0, 1, 2):
             raise ValueError('不支持的输出预览模式')
-        if min(ow, oh) < 128 or max(ow, oh) > 8192 or ow % 2 or oh % 2:
-            raise ValueError('实验入口要求最终宽高均为偶数、128～8192，不会自动缩小或裁剪')
+        from dlss5tool.super_resolution import MAX_TEXTURE_DIMENSION, query_gpu_memory
+        if multiplier > 1 or scale > 1:
+            if min(ow, oh) < 128 or max(ow, oh) > 8192 or ow % 2 or oh % 2:
+                raise ValueError('插帧和超分要求最终宽高均为偶数、128～8192，不会自动缩小或裁剪')
+        elif min(ow, oh) <= 0 or max(ow, oh) > MAX_TEXTURE_DIMENSION:
+            raise ValueError(f'最终宽高必须为正数且不超过 {MAX_TEXTURE_DIMENSION}')
         estimate = ow*oh*(8 if meta['is_hdr'] else 4)*20
         disk_need = source_bytes(source)*multiplier*scale*scale*3
         if not render_only and shutil.disk_usage(output.parent).free < disk_need + 15*1024**3:
@@ -467,7 +471,6 @@ def export_video(source, output, *, multiplier=2, scale=1, enhance=False, settin
         uses_sr = bool(scale > 1 and input_session is None)
         uses_fg = bool(multiplier > 1)
         uses_render_gpu = bool(uses_sr or creates_nr)
-        from dlss5tool.super_resolution import query_gpu_memory
         render_gpu = str(config.get('render_gpu') or 'auto')
         checks_selected_gpu = bool(uses_render_gpu and render_gpu != 'auto')
         checks_default_gpu = bool(uses_fg or not uses_render_gpu or (creates_nr and render_gpu == 'auto'))
@@ -628,6 +631,8 @@ def export_video(source, output, *, multiplier=2, scale=1, enhance=False, settin
             writer_options['hdr_ptx']=gpu_export.get('hdr_ptx')
             writer_options['device_ordinal']=gpu_export.get('device_ordinal',0)
             writer_options['cancel']=cancel
+        if 'sdr_color_space' in config:
+            writer_options['sdr_color_space'] = config['sdr_color_space']
         writer = None if render_only else writer_class(staging, ow, oh, float(rate*multiplier), audio_source=audio_source(source),
                                    source_video_start=meta.get('_source_video_start'),
                                    use_nvenc=True, hdr_metadata=meta if hdr else None,
@@ -957,7 +962,9 @@ def main():
     gpu_export=(dict(worker=args.gpu_worker,native_library=args.gpu_encoder,sdr_ptx=args.gpu_sdr_ptx,
         hdr_ptx=args.gpu_hdr_ptx,host_library=args.gpu_host,device_ordinal=args.gpu_device) if all(selected) else None)
     export_video(args.source, args.output, multiplier=args.multiplier, scale=args.scale,
-                 enhance=args.enhance, progress=lambda message, _: print(message, flush=True),gpu_export=gpu_export)
+                 enhance=args.enhance, progress=lambda message, _: print(message, flush=True),
+                 settings={'sdr_color_space': 'legacy'} if gpu_export is not None else None,
+                 gpu_export=gpu_export)
 
 
 if __name__ == '__main__':

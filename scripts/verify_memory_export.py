@@ -48,7 +48,8 @@ def main():
             for route in ('baseline','isolated'):
                 output=task/f'{args.label}-{profile}-{route}.mp4'
                 if output.exists():raise ValueError('Refusing overwrite')
-                options=dict(use_nvenc=True,hdr_metadata=metadata)
+                options=dict(use_nvenc=True,hdr_metadata=metadata,
+                    sdr_color_space='legacy' if profile=='sdr' else 'bt709')
                 writer=(FFmpegVideoWriter(output,width,height,24,**options) if route=='baseline' else
                         create_video_writer(output,width,height,24,gpu_options=components,**options))
                 try:
@@ -65,7 +66,8 @@ def main():
         cancel=threading.Event();cancel.set()
         output=task/f'{args.label}-cancelled.mp4'
         try:
-            create_video_writer(output,width,height,24,cancel=cancel,gpu_options=components,use_nvenc=True)
+            create_video_writer(output,width,height,24,cancel=cancel,gpu_options=components,
+                use_nvenc=True,sdr_color_space='legacy')
         except Cancelled:pass
         else:raise AssertionError('Constructor ignored cancellation')
         assert not output.exists()

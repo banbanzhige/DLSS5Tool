@@ -38,8 +38,10 @@ def main():
                     for route in (('baseline','gpu') if repeat==0 else ('gpu','baseline')):
                         output=work/f'{args.label}-{w}-{profile}-{repeat}-{route}.mp4'
                         start=time.perf_counter()
-                        if route=='baseline':writer=FFmpegVideoWriter(output,w,h,24,use_nvenc=True,hdr_metadata=meta)
-                        else:writer=create_video_writer(output,w,h,24,use_nvenc=True,hdr_metadata=meta,
+                        contract=dict(use_nvenc=True,hdr_metadata=meta,
+                            sdr_color_space='legacy' if profile=='sdr' and not args.automatic else 'bt709')
+                        if route=='baseline':writer=FFmpegVideoWriter(output,w,h,24,**contract)
+                        else:writer=create_video_writer(output,w,h,24,**contract,
                             **({} if args.automatic else {'gpu_options':options}))
                         try:
                             for _ in range(count):writer.write(frame)

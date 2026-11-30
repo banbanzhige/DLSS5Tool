@@ -22,6 +22,7 @@ _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 OUTPUT_CONTAINER_EXTENSIONS = {"mp4": ".mp4", "mkv": ".mkv", "mov": ".mov"}
 _SOURCE_CONTAINER_MAP = {
     ".mp4": "mp4", ".m4v": "mp4", ".mkv": "mkv", ".mov": "mov",
+    ".dlssseq": "png_sequence",
 }
 _ISO_BMFF_COPY_AUDIO_CODECS = {"aac", "mp3", "ac3", "eac3", "alac"}
 _HDR_TRANSFERS = {"smpte2084": "hdr10_pq", "arib-std-b67": "hdr10_hlg"}
@@ -44,9 +45,11 @@ _SOFTWARE_PRESETS = {
 
 
 def resolve_output_container(source_path, preference="mp4"):
-    """Resolve an explicit or follow-source choice to mp4, mkv, or mov."""
+    """Resolve an explicit or follow-source choice to mp4, mkv, mov, or png_sequence."""
+    from dlss5tool.sequence_export import SEQUENCE_OUTPUT_CONTAINER
+
     preference = str(preference or "mp4").strip().lower()
-    if preference in OUTPUT_CONTAINER_EXTENSIONS:
+    if preference in OUTPUT_CONTAINER_EXTENSIONS or preference == SEQUENCE_OUTPUT_CONTAINER:
         return preference
     if preference == "source":
         source_ext = os.path.splitext(str(source_path or ""))[1].lower()
@@ -55,6 +58,10 @@ def resolve_output_container(source_path, preference="mp4"):
 
 
 def output_container_extension(container):
+    from dlss5tool.sequence_export import is_sequence_output_container
+
+    if is_sequence_output_container(container):
+        return ""
     return OUTPUT_CONTAINER_EXTENSIONS.get(str(container).lower(), ".mp4")
 
 
@@ -949,7 +956,7 @@ class FFmpegVideoWriter:
         rate_control="quality", quality_profile="high",
         video_bitrate_mbps=20.0, output_size=None, codec="auto",
         frame_timestamps=None, timeline_end=None, cancel=None,
-        source_video_start=None, disable_b_frames=False,
+        source_video_start=None, disable_b_frames=False, *, sdr_color_space="bt709",
     ):
         self.output_path = os.path.abspath(output_path)
         output_ext = os.path.splitext(self.output_path)[1].lower()
@@ -997,6 +1004,7 @@ class FFmpegVideoWriter:
         self.frame_contract = frame_encoding_contract(
             self.width, self.height, self.fps, self.output_width, self.output_height,
             self._resize_output, self.hdr_metadata if self.is_hdr else None,
+            sdr_color_space=sdr_color_space,
         )
         self._stderr = deque(maxlen=100)
         self._frames = 0

@@ -11,7 +11,7 @@ from dlss5tool import app_settings
 from dlss5tool.gui import _estimate_output_size_mb, _fit_output_box, _resolve_output_size
 from dlss5tool.parallel_export import _encoding_worker_args
 from dlss5tool.video_export import (
-    FFmpegVideoWriter, build_video_encoder_args, find_ffmpeg,
+    FFmpegVideoWriter, build_video_encoder_args, find_ffmpeg, find_ffprobe,
     mux_source_audio, output_container_extension, probe_video_stream,
     probe_audio_codecs, resolve_output_container,
 )
@@ -22,10 +22,13 @@ class OutputSizeTests(unittest.TestCase):
         self.assertEqual(resolve_output_container("clip.mkv", "source"), "mkv")
         self.assertEqual(resolve_output_container("clip.MOV", "source"), "mov")
         self.assertEqual(resolve_output_container("clip.m4v", "source"), "mp4")
+        self.assertEqual(resolve_output_container("clip.dlssseq", "source"), "png_sequence")
+        self.assertEqual(resolve_output_container("clip.mp4", "png_sequence"), "png_sequence")
         self.assertEqual(resolve_output_container("clip.webm", "source"), "mp4")
         self.assertEqual(resolve_output_container("clip.avi", "source"), "mp4")
         self.assertEqual(resolve_output_container("clip.mkv", "mov"), "mov")
         self.assertEqual(output_container_extension("mkv"), ".mkv")
+        self.assertEqual(output_container_extension("png_sequence"), "")
         self.assertEqual(output_container_extension("bad"), ".mp4")
 
     def test_named_resolution_preserves_aspect_ratio_and_never_upscales(self):
@@ -237,6 +240,91 @@ class EncoderIntegrationTests(unittest.TestCase):
                 self.assertTrue(color_info["is_hdr"], container)
                 self.assertEqual(color_info["color_transfer"], "smpte2084")
 
+    def test_sdr_writer_tags_bt709_and_avoids_bt601_matrix_shift_in_nles(self):
+        import subprocess
+        import av
+        from dlss5tool.video_export import concat_video_segments
+        from dlss5tool.vfr_mux import retime_encoded_video
+
+        patches = (
+            ("skin", (140, 165, 215)),
+            ("red", (40, 40, 220)),
+            ("green", (40, 180, 40)),
+            ("orange", (50, 130, 230)),
+        )
+        frame = np.zeros((144, 256, 3), dtype=np.uint8)
+        step = 256 // len(patches)
+        for idx, (_name, bgr) in enumerate(patches):
+            frame[:, idx * step:(idx + 1) * step] = bgr
+        ffmpeg = find_ffmpeg()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            for container in ("mp4", "mov", "mkv"):
+                output = os.path.join(temp_dir, f"bt709.{container}")
+                writer = FFmpegVideoWriter(
+                    output, 256, 144, 24, use_nvenc=False,
+                    quality_profile="maximum", disable_b_frames=True,
+                )
+                try:
+                    for _ in range(3):
+                        writer.write(frame)
+                    writer.finish()
+                except Exception:
+                    writer.abort()
+                    raise
+                with av.open(output) as container_handle:
+                    ctx = container_handle.streams.video[0].codec_context
+                    self.assertEqual(
+                        (ctx.colorspace, ctx.color_primaries, ctx.color_trc, ctx.color_range),
+                        (1, 1, 1, 1),
+                        container,
+                    )
+                # Decode explicitly with BT.709 (matching Premiere Pro HD behavior).
+                decoded = subprocess.run(
+                    [
+                        ffmpeg, "-hide_banner", "-loglevel", "error",
+                        "-i", output,
+                        "-vf", "scale=in_color_matrix=bt709:in_range=tv,format=bgr24",
+                        "-frames:v", "1", "-f", "rawvideo", "pipe:1",
+                    ],
+                    capture_output=True, check=True,
+                )
+                image = np.frombuffer(decoded.stdout, dtype=np.uint8).reshape(144, 256, 3)
+                for idx, (name, bgr) in enumerate(patches):
+                    cx = idx * step + step // 2
+                    actual = image[72, cx].astype(int)
+                    expected = np.array(bgr, dtype=int)
+                    max_delta = int(np.max(np.abs(actual - expected)))
+                    self.assertLessEqual(
+                        max_delta, 6,
+                        f"{container}/{name}: expected BGR {expected.tolist()}, got {actual.tolist()}",
+                    )
+                if container == "mp4":
+                    retimed = os.path.join(temp_dir, "retimed.mp4")
+                    retime_encoded_video(output, retimed, ("0", "1/24", "2/24"), "3/24")
+                    with av.open(retimed) as handle:
+                        ctx = handle.streams.video[0].codec_context
+                        self.assertEqual(
+                            (ctx.colorspace, ctx.color_primaries, ctx.color_trc, ctx.color_range),
+                            (1, 1, 1, 1),
+                        )
+                    joined = os.path.join(temp_dir, "joined.mp4")
+                    concat_video_segments(ffmpeg, [output, output], joined)
+                    with av.open(joined) as handle:
+                        ctx = handle.streams.video[0].codec_context
+                        self.assertEqual(
+                            (ctx.colorspace, ctx.color_primaries, ctx.color_trc, ctx.color_range),
+                            (1, 1, 1, 1),
+                        )
+                    if find_ffprobe(ffmpeg):
+                        remuxed = os.path.join(temp_dir, "remuxed.mov")
+                        mux_source_audio(ffmpeg, output, output, remuxed)
+                        with av.open(remuxed) as handle:
+                            ctx = handle.streams.video[0].codec_context
+                            self.assertEqual(
+                                (ctx.colorspace, ctx.color_primaries, ctx.color_trc, ctx.color_range),
+                                (1, 1, 1, 1),
+                            )
+
 
 class EncodingSettingsTests(unittest.TestCase):
     def test_new_export_settings_validate_and_roundtrip(self):
@@ -258,6 +346,10 @@ class EncodingSettingsTests(unittest.TestCase):
         self.assertEqual(values["output_resolution"], "custom")
         self.assertEqual(values["super_resolution_scale"], 4)
         self.assertEqual(values["output_container"], "mkv")
+        self.assertEqual(
+            app_settings.validate({"output_container": "png_sequence"})["output_container"],
+            "png_sequence",
+        )
         self.assertEqual(values["custom_output_width"], 2560)
         self.assertEqual(values["custom_output_height"], 1440)
         self.assertEqual(values["rate_control"], "bitrate")

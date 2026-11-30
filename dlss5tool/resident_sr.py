@@ -32,6 +32,9 @@ def source_identity(path):
 
 def eligible_settings(settings):
     from dlss5tool import appearance
+    from dlss5tool.sequence_export import is_sequence_output_container
+    if is_sequence_output_container(settings.get('resolved_container') or settings.get('output_container')):
+        return False
     return (settings.get('frame_generation_multiplier', 1) == 1
         and settings.get('super_resolution_scale') in (2, 4)
         and not settings.get('hdr_mode') and settings.get('output_view', 0) == 0
@@ -88,7 +91,7 @@ def try_export(manager, source, output, settings, *, cancel, progress, frame_pro
         return None
     from dlss5tool.resident_sr_runtime import load_components
     components = load_components()
-    if components is None:
+    if components is None or components.get('sdr_color_space') != 'bt709':
         return None
     if manager.has_complete_spatial(source, settings):
         return None

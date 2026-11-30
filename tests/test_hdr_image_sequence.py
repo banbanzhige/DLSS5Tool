@@ -13,6 +13,7 @@ import pytest
 
 from dlss5tool.image_sequence import ImageSequence, open_capture
 from dlss5tool.video_export import FFmpegHDRVideoReader, tone_map_hdr_preview
+from tests.tk_subprocess import run_tk_check
 
 
 def write_png(path, pixels):
@@ -272,17 +273,19 @@ def test_render_cancellation_closes_hdr_reader(hdr_sequence, tmp_path):
 
 @pytest.mark.parametrize('theme,language', [('light', 'zh_CN'), ('dark', 'en_US')])
 def test_import_dialog_recovers_from_sdr_error_and_imports_hdr(hdr_sequence, tmp_path, theme, language):
+    _, manifest = hdr_sequence
+    run_tk_check(_check_hdr_import_dialog, manifest, tmp_path, theme, language)
+
+
+def _check_hdr_import_dialog(manifest, tmp_path, theme, language):
     import tkinter as tk
     from tkinter import ttk
     from dlss5tool import image_sequence_dialog as dialog, ui_theme, i18n
-    sequence, _ = hdr_sequence
+    sequence = ImageSequence.load(manifest)
+    tmp_path = Path(tmp_path)
     previous_language = i18n.get_language()
-    i18n.set_language(language)
-    root = tk.Tk()
-    root.withdraw()
-    ui_theme.apply_ttk(root, ui_theme.THEMES[theme])
+    root = start_after = timer = None
     failures, retried = [], []
-    root.report_callback_exception = lambda *args: failures.append(args)
     def walk(widget):
         yield widget
         for child in widget.winfo_children():
@@ -321,9 +324,11 @@ def test_import_dialog_recovers_from_sdr_error_and_imports_hdr(hdr_sequence, tmp
             return tmp_path / 'dialog-records'
         return tmp_path / name
     def start():
+        nonlocal start_after
+        start_after = None
         found = controls()
         if found is None:
-            root.after(30, start)
+            start_after = root.after(30, start)
             return
         color, submit = found
         assert color.get() == ''
@@ -339,14 +344,23 @@ def test_import_dialog_recovers_from_sdr_error_and_imports_hdr(hdr_sequence, tmp
         failures.append('dialog timeout')
         for child in root.winfo_children():
             child.destroy()
-    root.after(50, start)
-    timer = root.after(5000, timeout)
     try:
+        i18n.set_language(language)
+        root = tk.Tk()
+        root.withdraw()
+        ui_theme.apply_ttk(root, ui_theme.THEMES[theme])
+        root.report_callback_exception = lambda _type, error, _traceback: failures.append(str(error))
+        start_after = root.after(50, start)
+        timer = root.after(5000, timeout)
         with mock.patch.object(dialog.paths, 'state_path', side_effect=state_path):
             manifests = dialog.ask_sequence(root, str(sequence.files[0]))
         assert not failures and retried
         assert ImageSequence.load(manifests[0]).color_profile == sequence.color_profile
     finally:
-        root.after_cancel(timer)
-        root.destroy()
         i18n.set_language(previous_language)
+        if root is not None:
+            for callback in (start_after, timer):
+                if callback is not None:
+                    root.after_cancel(callback)
+            root.destroy()
+            root = None

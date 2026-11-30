@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from dlss5tool import image_sequence as seq
+from tests.tk_subprocess import run_tk_check
 
 
 def picture(path, value=0, shape=(128, 128, 3), dtype=np.uint8):
@@ -301,6 +302,8 @@ def walk(widget):
 
 
 def action_buttons(widgets, text, enabled=False):
+    from tkinter import TclError
+
     found = []
     for item in widgets:
         if not callable(getattr(item, 'invoke', None)):
@@ -310,7 +313,7 @@ def action_buttons(widgets, text, enabled=False):
                 continue
             if enabled and str(item.cget('state')) != 'normal':
                 continue
-        except tk.TclError:
+        except TclError:
             continue
         found.append(item)
     return found
@@ -333,10 +336,15 @@ def widget_shown(widget):
 
 @pytest.mark.parametrize('theme', ['light', 'dark'])
 def test_import_dialog_validates_and_saves_on_worker(sequence, tmp_path, theme):
+    run_tk_check(_check_import_dialog_on_worker, sequence[1], tmp_path, theme)
+
+
+def _check_import_dialog_on_worker(manifest, tmp_path, theme):
     import tkinter as tk
     from tkinter import ttk
     from dlss5tool import image_sequence_dialog as dialog, ui_theme
-    value, _ = sequence
+    value = seq.ImageSequence.load(manifest)
+    tmp_path = Path(tmp_path)
     root = tk.Tk()
     root.withdraw()
     ui_theme.apply_ttk(root, ui_theme.THEMES[theme])
@@ -383,10 +391,14 @@ def test_import_dialog_validates_and_saves_on_worker(sequence, tmp_path, theme):
 
 
 def test_dialog_imports_a_checked_recommendation(sequence, tmp_path):
+    run_tk_check(_check_import_recommendation, sequence[1], tmp_path)
+
+
+def _check_import_recommendation(manifest, tmp_path):
     import tkinter as tk
-    from tkinter import ttk
     from dlss5tool import image_sequence_dialog as dialog
-    value, _ = sequence
+    value = seq.ImageSequence.load(manifest)
+    tmp_path = Path(tmp_path)
     folder = value.files[0].parent
     picture(folder / 'b1.png', 1)
     picture(folder / 'b2.png', 2)
@@ -427,9 +439,14 @@ def test_dialog_imports_a_checked_recommendation(sequence, tmp_path):
 
 
 def test_dialog_remembers_rate_and_keeps_sdr_when_hdr_is_chosen(tmp_path):
+    run_tk_check(_check_import_remembered_rate, tmp_path)
+
+
+def _check_import_remembered_rate(tmp_path):
     import tkinter as tk
     from tkinter import ttk
     from dlss5tool import image_sequence_dialog as dialog
+    tmp_path = Path(tmp_path)
     for index in range(1, 3):
         picture(tmp_path / f'a{index}.png', index)
         picture(tmp_path / f'h{index}.png', index, dtype=np.uint16)
@@ -477,9 +494,14 @@ def test_dialog_remembers_rate_and_keeps_sdr_when_hdr_is_chosen(tmp_path):
 
 
 def test_cancel_import_keeps_records_unwritten(sequence, tmp_path):
+    run_tk_check(_check_cancel_import, sequence[1], tmp_path)
+
+
+def _check_cancel_import(manifest, tmp_path):
     import tkinter as tk
     from dlss5tool import image_sequence_dialog as dialog
-    value, _ = sequence
+    value = seq.ImageSequence.load(manifest)
+    tmp_path = Path(tmp_path)
     root = tk.Tk()
     root.withdraw()
     def cancel():
@@ -582,9 +604,14 @@ def test_real_sequence_added_as_one_job_and_loaded_on_request(sequence, tmp_path
 @pytest.mark.parametrize('theme', ['light', 'dark'])
 @pytest.mark.parametrize('language,width', [('zh_CN', 360), ('en_US', 420)])
 def test_queue_import_buttons_fit_the_sidebar(theme, language, width):
+    run_tk_check(_check_queue_import_buttons, theme, language, width)
+
+
+def _check_queue_import_buttons(theme, language, width):
     import tkinter as tk
     from tkinter import ttk
     from dlss5tool import gui, ui_theme, i18n
+    width = int(width)
     previous_language = i18n.get_language()
     root = tk.Tk()
     root.withdraw()

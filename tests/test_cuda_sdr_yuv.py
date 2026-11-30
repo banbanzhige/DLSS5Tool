@@ -20,13 +20,14 @@ class CudaSdrBoundaryTests(unittest.TestCase):
         for w,h in ((0,1),(-1,2),(True,2),(3841,2160),(1920,1.5)):
             with self.assertRaises(ValueError):CudaSdrConverter('unused',w,h)
 
-    def test_contract_factory_rejects_resize_hdr_before_cuda_loading(self):
+    def test_contract_factory_rejects_resize_hdr_bt709_before_cuda_loading(self):
         resized=frame_encoding_contract(320,180,30,640,360,True)
+        bt709=frame_encoding_contract(321,181,30,322,182)
         hdr=frame_encoding_contract(320,180,30,320,180,False,
             dict(color_transfer='smpte2084',color_primaries='bt2020',color_space='bt2020nc'))
-        for contract in (resized,hdr):
+        for contract in (resized,bt709,hdr):
             with self.assertRaises(ValueError):CudaSdrConverter.from_contract('unused',contract)
-        contract=frame_encoding_contract(321,181,30,322,182)
+        contract=frame_encoding_contract(321,181,30,322,182,sdr_color_space='legacy')
         with patch.object(CudaSdrConverter,'__init__',return_value=None) as init:
             CudaSdrConverter.from_contract('unused',contract)
             init.assert_called_once_with('unused',321,181)

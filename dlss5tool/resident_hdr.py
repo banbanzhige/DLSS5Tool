@@ -72,6 +72,8 @@ def try_export(manager, source, output, settings, *, cancel, progress, frame_pro
     plan = device_plan(inspection, settings, adapter)
     if plan is None or plan['frames'] < 96:
         return None
+    if not plan.get('hdr_metadata') and components.get('sdr_color_space') != 'bt709':
+        return None
     from dlss5tool.video_export import find_ffmpeg, select_video_encoder
     _, nvenc = select_video_encoder(find_ffmpeg(), plan['width']*plan['scale'], plan['height']*plan['scale'],
         float(Fraction(plan['rate'])*plan['multiplier']), bool(plan.get('hdr_metadata')), True, 'p5', 'quality', plan['quality'],

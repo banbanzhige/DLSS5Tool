@@ -63,7 +63,7 @@ def main():
             target=work/(args.label+'-'+mode+'.'+args.container)
             results[mode]=export_video(source,target,multiplier=args.multiplier,enhance=args.enhance,
                 settings={'host_backend':'v2','host_persistent_buffers':True,'host_auto_fallback':False,
-                          'guidance_mode':0,'output_mix':1,'intensity':.5},
+                          'guidance_mode':0,'output_mix':1,'intensity':.5,'sdr_color_space':'legacy'},
                 log_dir=work/(args.label+'-'+mode+'-logs'),
                 gpu_export=options if mode=='gpu' else None)
             decoded=framemd5_file(ffmpeg,target)

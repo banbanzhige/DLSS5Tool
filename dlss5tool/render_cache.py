@@ -770,16 +770,30 @@ def encode_cached(session, output, settings, cancel, progress, *, frame_progress
 
 def _encode_cached(session, output, settings, cancel, progress, *, frame_progress=None,
                    performance_sink=None):
-    from dlss5tool.video_export import compose_hdr_frame, compose_output_frame
+    from dlss5tool.video_export import compose_hdr_frame, compose_output_frame, resolve_output_container
     from dlss5tool.gpu_export_runtime import create_video_writer as FFmpegVideoWriter
+    from dlss5tool.image_sequence import output_source
+    from dlss5tool.sequence_export import (
+        ImageSequenceWriter, estimate_sequence_output_bytes, is_sequence_output_container,
+    )
     import cv2
     import uuid
-    destination = Path(output).resolve()
+    resolved_container = settings.get('resolved_container') or resolve_output_container(
+        session.source, settings.get('output_container', 'mp4')
+    )
+    sequence_output = is_sequence_output_container(resolved_container)
+    destination = Path(os.path.abspath(output)) if sequence_output else Path(output).resolve()
     if destination.exists():
-        raise ValueError('输出文件已存在，不覆盖')
+        raise ValueError('输出路径已存在，不覆盖')
     sequence = ImageSequence.load(session.source) if is_sequence(session.source) else None
+
+    def validate_source():
+        check_cancel(cancel)
+        if sequence:
+            sequence.validate(lambda: check_cancel(cancel))
+
     if sequence:
-        sequence.validate(lambda: check_cancel(cancel))
+        validate_source()
 
     # Cache rendering and final encoding are two parts of one export.  They
     # can overlap (the encoder consumes frames while the cache producer is
@@ -830,15 +844,24 @@ def _encode_cached(session, output, settings, cancel, progress, *, frame_progres
     hdr = metadata['hdr_metadata']
     rate = Fraction(metadata['output_rate'])
     total = metadata['source_frames'] * session.multiplier
-    if not destination.parent.is_dir() or destination.suffix.lower() not in ('.mp4', '.mov', '.mkv'):
-        raise ValueError('请选择现有目录中的 MP4 / MOV / MKV 输出文件')
-    disk_need = source_bytes(session.source) * session.multiplier * int(session.settings.get('super_resolution_scale', 1))**2 * 3
+    output_size = settings.get('output_size')
+    if sequence_output:
+        if not destination.parent.is_dir():
+            raise ValueError('请选择现有父目录用于输出图片序列')
+        target_w, target_h = output_size if output_size else (metadata['width'], metadata['height'])
+        disk_need = estimate_sequence_output_bytes(target_w, target_h, total, is_hdr=bool(hdr))
+    else:
+        if not destination.parent.is_dir() or destination.suffix.lower() not in ('.mp4', '.mov', '.mkv'):
+            raise ValueError('请选择现有目录中的 MP4 / MOV / MKV 输出文件')
+        disk_need = source_bytes(session.source) * session.multiplier * int(session.settings.get('super_resolution_scale', 1))**2 * 3
     if shutil.disk_usage(destination.parent).free < disk_need + 15*1024**3:
         raise ValueError('输出盘余量不足预计峰值＋15 GiB')
     hit = calculated = 0
     if frame_progress:
         frame_progress(0, total)
-    temporary = destination.with_name(f'.{destination.stem}.cache-{uuid.uuid4().hex}{destination.suffix}')
+    temporary = None if sequence_output else destination.with_name(
+        f'.{destination.stem}.cache-{uuid.uuid4().hex}{destination.suffix}'
+    )
     writer = None
     success = False
     computed_before = session.snapshot()['computed']
@@ -849,12 +872,23 @@ def _encode_cached(session, output, settings, cancel, progress, *, frame_progres
                              'timeline_end': timeline.get('_source_end')}
                             if frame_timestamps is not None else {})
         with telemetry.measure('encoder_init'):
-            writer = FFmpegVideoWriter(temporary, metadata['width'], metadata['height'], float(rate),
-                audio_source=audio_source(session.source), use_nvenc=True, hdr_metadata=hdr,
-                source_video_start=timeline.get('_source_video_start'),
-                nvenc_preset=settings.get('nvenc_preset', 'p5'), rate_control=settings.get('rate_control', 'quality'),
-                quality_profile=settings.get('quality_profile', 'high'), video_bitrate_mbps=settings.get('video_bitrate_mbps', 20),cancel=cancel,
-                **timeline_options)
+            if sequence_output:
+                writer = ImageSequenceWriter(
+                    destination, metadata['width'], metadata['height'], float(rate),
+                    hdr_metadata=hdr, output_size=output_size,
+                    source_sequence=sequence, multiplier=session.multiplier,
+                    stem=Path(output_source(session.source)).stem,
+                    total_frames=total,
+                    cancel=cancel,
+                )
+            else:
+                writer = FFmpegVideoWriter(temporary, metadata['width'], metadata['height'], float(rate),
+                    audio_source=audio_source(session.source), use_nvenc=None, hdr_metadata=hdr,
+                    source_video_start=timeline.get('_source_video_start'),
+                    nvenc_preset=settings.get('nvenc_preset', 'p5'), rate_control=settings.get('rate_control', 'quality'),
+                    quality_profile=settings.get('quality_profile', 'high'), video_bitrate_mbps=settings.get('video_bitrate_mbps', 20),
+                    output_size=output_size, cancel=cancel,
+                    **timeline_options)
         for i in range(total):
             if sequence:
                 sequence.check_frame(i // session.multiplier)
@@ -885,11 +919,13 @@ def _encode_cached(session, output, settings, cancel, progress, *, frame_progres
                 (i+1) / total,
             )
         with telemetry.measure('encode_finish'):
-            writer.finish()
-        check_cancel(cancel)
-        if sequence:
-            sequence.validate(lambda: check_cancel(cancel))
-        os.rename(temporary, destination)
+            if sequence_output:
+                writer.finish(before_publish=validate_source)
+            else:
+                writer.finish()
+        if temporary is not None:
+            validate_source()
+            os.rename(temporary, destination)
         success = True
         scene_cuts = tuple((session.metadata or {}).get('scene_cuts', ()))
         cuts = len(scene_cuts)
@@ -899,6 +935,8 @@ def _encode_cached(session, output, settings, cancel, progress, *, frame_progres
                 'cut_holds': cuts*(session.multiplier-1), 'endpoint_holds': session.multiplier-1,
                 'cache_hits': hit, 'cache_misses': calculated,
                 'new_frames': session.snapshot()['computed']-computed_before, 'output': str(destination),
+                'encoder': getattr(writer, 'encoder_name', ''),
+                'audio_mode': getattr(writer, 'audio_mode', ''),
                 'performance': telemetry.snapshot()}
     finally:
         if performance_sink:
@@ -910,5 +948,5 @@ def _encode_cached(session, output, settings, cancel, progress, *, frame_progres
             session.suspend()
         if writer and not success:
             writer.abort()
-        if temporary.exists():
+        if temporary is not None and temporary.exists():
             temporary.unlink()

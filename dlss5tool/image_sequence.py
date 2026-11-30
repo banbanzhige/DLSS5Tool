@@ -12,6 +12,7 @@ import json
 import math
 from pathlib import Path
 import re
+import struct
 
 import cv2
 import numpy as np
@@ -21,7 +22,72 @@ from dlss5tool.i18n import tr
 
 EXTENSION = '.dlssseq'
 IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg'}
-COLOR_PROFILES = ('srgb', 'hdr10_pq', 'hdr10_hlg')
+COLOR_PROFILES = ('srgb', 'hdr10_pq', 'hdr10_hlg', 'srgb16')
+HDR_COLOR_PROFILES = ('hdr10_pq', 'hdr10_hlg')
+_STANDARD_SRGB_TOKENS = ('srgb', 'iec61966', 'iec 61966', 'bt.709', 'bt709', 'rec.709', 'rec709', 'hd 709')
+
+
+def read_icc_profile(path):
+    """Read an embedded ICC profile from image headers without decoding pixels."""
+    try:
+        from PIL import Image
+        with Image.open(path) as image:
+            raw = image.info.get('icc_profile')
+            return bytes(raw) if raw else None
+    except Exception:
+        return None
+
+
+def describe_icc_profile(raw):
+    """Extract a readable description string from an ICC v2/v4 profile blob."""
+    if not raw or len(raw) < 132:
+        return ''
+    try:
+        tag_count = struct.unpack('>I', raw[128:132])[0]
+    except struct.error:
+        return ''
+    limit = min(tag_count, 256)
+    for index in range(limit):
+        entry = 132 + index * 12
+        if entry + 12 > len(raw):
+            break
+        sig = raw[entry:entry + 4]
+        if sig != b'desc':
+            continue
+        offset, size = struct.unpack('>II', raw[entry + 4:entry + 12])
+        if offset < 128 or offset + 12 > len(raw) or size < 12:
+            break
+        tag = raw[offset:min(len(raw), offset + size)]
+        kind = tag[:4]
+        if kind == b'desc' and len(tag) >= 12:
+            ascii_len = struct.unpack('>I', tag[8:12])[0]
+            text = tag[12:12 + ascii_len].split(b'\x00', 1)[0].decode('ascii', errors='ignore').strip()
+            if text:
+                return text
+        elif kind == b'mluc' and len(tag) >= 28:
+            records = struct.unpack('>I', tag[8:12])[0]
+            rec_size = struct.unpack('>I', tag[12:16])[0]
+            if records > 0 and rec_size >= 12:
+                str_len, str_off = struct.unpack('>II', tag[20:28])
+                if str_off + str_len <= len(tag):
+                    text = tag[str_off:str_off + str_len].decode('utf-16-be', errors='ignore').strip('\x00 ')
+                    if text:
+                        return text
+        break
+    return ''
+
+
+def non_srgb_icc_name(raw):
+    """Return profile name when an embedded ICC profile is not standard sRGB/Rec.709."""
+    if not raw:
+        return ''
+    name = describe_icc_profile(raw)
+    if not name:
+        return 'ICC'
+    lowered = name.lower()
+    if any(token in lowered for token in _STANDARD_SRGB_TOKENS):
+        return ''
+    return name
 
 
 def is_sequence(source):
@@ -48,12 +114,14 @@ def _decode(path, color_profile='srgb'):
     if frame is None or frame.size == 0:
         raise ValueError(tr('sequence.unreadable', path=path.name))
     # HDR is an explicit full-range BT.2020 RGB contract, never inferred from
-    # bit depth. Reject incompatible frames instead of silently quantizing.
-    hdr = color_profile != 'srgb'
-    if (frame.dtype != (np.uint16 if hdr else np.uint8)
+    # bit depth. 16-bit SDR PNG must also be explicitly declared as srgb16.
+    sixteen_bit = color_profile != 'srgb'
+    if (frame.dtype != (np.uint16 if sixteen_bit else np.uint8)
             or frame.ndim != 3 or frame.shape[2] != 3
-            or (hdr and path.suffix.lower() != '.png')):
-        raise ValueError(tr('sequence.hdr_rgb_only' if hdr else 'sequence.rgb_only', path=path.name))
+            or (sixteen_bit and path.suffix.lower() != '.png')):
+        raise ValueError(tr('sequence.hdr_rgb_only' if sixteen_bit else 'sequence.rgb_only', path=path.name))
+    if color_profile == 'srgb16':
+        return ((frame.astype(np.uint32) * 255 + 32767) // 65535).astype(np.uint8)
     return frame
 
 
@@ -113,9 +181,10 @@ def _classify(path, frame):
 
 
 def _probe(files, check_cancel):
-    """Sample the first and middle frames for size and SDR/HDR kind."""
+    """Sample the first and middle frames for size, SDR/HDR kind, and non-sRGB ICC."""
     kind = None
     width = height = 0
+    icc_names = []
     for index in sorted({0, len(files) // 2}):
         check_cancel()
         path = files[index]
@@ -124,19 +193,21 @@ def _probe(files, check_cancel):
         except OSError:
             frame = None
         if frame is None or frame.size == 0:
-            return '', 0, 0, tr('sequence.unreadable', path=path.name)
+            return '', 0, 0, tr('sequence.unreadable', path=path.name), ''
         detected = _classify(path, frame)
         if not detected:
-            return '', 0, 0, tr('sequence.unsupported', path=path.name)
+            return '', 0, 0, tr('sequence.unsupported', path=path.name), ''
         frame_height, frame_width = int(frame.shape[0]), int(frame.shape[1])
         if kind is None:
             kind, width, height = detected, frame_width, frame_height
-            continue
         if (frame_width, frame_height) != (width, height):
-            return '', 0, 0, tr('sequence.size_mismatch', path=path.name)
+            return '', 0, 0, tr('sequence.size_mismatch', path=path.name), ''
         if detected != kind:
-            return '', 0, 0, tr('sequence.mixed_format', path=path.name)
-    return kind or '', width, height, ''
+            return '', 0, 0, tr('sequence.mixed_format', path=path.name), ''
+        icc_name = non_srgb_icc_name(read_icc_profile(path))
+        if icc_name and icc_name not in icc_names:
+            icc_names.append(icc_name)
+    return kind or '', width, height, '', ' / '.join(icc_names)
 
 
 def _require_consecutive(files):
@@ -179,6 +250,7 @@ class SequenceGroup:
     width: int
     height: int
     recommended: bool
+    icc_name: str = ''
 
     @property
     def importable(self):
@@ -232,8 +304,8 @@ def format_duration(frames, rate):
 
 
 def _describe(files, recommended, check_cancel):
-    kind, width, height, reason = _probe(files, check_cancel)
-    return SequenceGroup(tuple(files), reason, kind, width, height, recommended)
+    kind, width, height, reason, icc_name = _probe(files, check_cancel)
+    return SequenceGroup(tuple(files), reason, kind, width, height, recommended, icc_name)
 
 
 def propose(selected, check_cancel=lambda: None):
@@ -429,9 +501,10 @@ class ImageSequence:
             nb_frames=str(len(self.files)), fps=float(self.rate),
             r_frame_rate=str(self.rate), avg_frame_rate=str(self.rate),
             duration=float(len(self.files) / self.rate), is_hdr=False, profile='srgb',
-            label=tr('sequence.sdr'), pixel_format='bgr24', color_primaries='bt709',
+            label=tr('sequence.sdr16' if self.color_profile == 'srgb16' else 'sequence.sdr'),
+            pixel_format='bgr24', color_primaries='bt709',
             color_transfer='iec61966-2-1', color_space='bt709', color_range='pc')
-        if self.color_profile != 'srgb':
+        if self.color_profile in HDR_COLOR_PROFILES:
             pq = self.color_profile == 'hdr10_pq'
             result.update(is_hdr=True, profile=self.color_profile,
                 label=tr('sequence.hdr', profile='PQ' if pq else 'HLG'),
@@ -441,6 +514,10 @@ class ImageSequence:
                 # at export, not a YUV matrix to apply to the input PNG.
                 color_space='bt2020nc')
         return result
+
+    @property
+    def icc_profile(self):
+        return read_icc_profile(self.files[0]) if self.files else None
 
 
 class HDRSequenceReader:

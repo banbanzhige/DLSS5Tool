@@ -92,7 +92,7 @@ def main():
                   coefficients=dict(y=Y_COEFF,u=U_COEFF,v=V_COEFF),cases=[])
     def convert(frame, scalar=False):
         h,w,_ = frame.shape
-        contract = frame_encoding_contract(w,h,24,(w+1)//2*2,(h+1)//2*2)
+        contract = frame_encoding_contract(w,h,24,(w+1)//2*2,(h+1)//2*2,sdr_color_space='legacy')
         command = [ffmpeg,'-hide_banner','-loglevel','error']
         if scalar:command += ['-cpuflags','0']
         command += [*contract.input_args(),'-frames:v','1','-f','rawvideo','-pix_fmt','yuv420p','pipe:1']

@@ -35,7 +35,7 @@ def main():
                 if value>=threshold:cancel.set()
             try:
                 export_video(source,target,multiplier=4,gpu_export=options,cancel=cancel,
-                    progress=progress,log_dir=work/(label+'-logs'))
+                    settings={'sdr_color_space': 'legacy'},progress=progress,log_dir=work/(label+'-logs'))
             except Cancelled:pass
             else:raise RuntimeError('Export did not cancel')
             if target.exists() or list(work.glob('.'+target.stem+'.*')):
@@ -43,7 +43,8 @@ def main():
             diagnostics=json.loads((work/(label+'-logs/result.json')).read_text(encoding='utf-8'))
             if diagnostics['cleanup_errors']:raise RuntimeError(diagnostics['cleanup_errors'])
             target=work/(label+'-reopened.mp4')
-            writer=NativeGpuVideoWriter(target,320,180,24,native_library=options['native_library'],sdr_ptx=options['sdr_ptx'])
+            writer=NativeGpuVideoWriter(target,320,180,24,native_library=options['native_library'],
+                sdr_ptx=options['sdr_ptx'],sdr_color_space='legacy')
             try:
                 for _ in range(3):writer.write(np.zeros((180,320,3),np.uint8))
                 writer.finish()

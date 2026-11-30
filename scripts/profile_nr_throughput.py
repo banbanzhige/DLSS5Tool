@@ -96,7 +96,9 @@ def main():
         components = load_components()
         if components is None:
             raise RuntimeError('Verified GPU writer components required')
-        gui.FFmpegVideoWriter = lambda *a, **kw: create_video_writer(*a, gpu_options=components, **kw)
+        gui.FFmpegVideoWriter = lambda *a, **kw: create_video_writer(
+            *a, gpu_options=components, sdr_color_space='legacy', **kw,
+        )
     if args.poll_ms is not None:
         gui.PREVIEW_BACKGROUND_TICK_MS = args.poll_ms
 

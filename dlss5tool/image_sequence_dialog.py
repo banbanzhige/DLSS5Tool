@@ -7,7 +7,9 @@ from tkinter import ttk
 
 from dlss5tool import paths, ui_theme
 from dlss5tool.i18n import tr
-from dlss5tool.image_sequence import COLOR_PROFILES, ImageSequence, parse_rate, propose
+from dlss5tool.image_sequence import (
+    COLOR_PROFILES, HDR_COLOR_PROFILES, ImageSequence, parse_rate, propose,
+)
 from dlss5tool.ui_widgets import CheckToggle, ChromeButton, ChromeCombobox, ChromeEntry
 
 
@@ -141,6 +143,10 @@ def ask_sequence(parent, selected):
         settings, text=tr('sequence.hdr_note'), wraplength=460, justify='left',
         style='Hint.TLabel',
     )
+    icc_warning = ttk.Label(
+        settings, text='', wraplength=460, justify='left',
+        style='Hint.TLabel',
+    )
     bar = ttk.Progressbar(body, length=460, maximum=100)
     ttk.Separator(body, orient='horizontal').pack(fill='x', pady=(14, 0))
     actions = ttk.Frame(body)
@@ -208,7 +214,15 @@ def ask_sequence(parent, selected):
             label.configure(text=group.detail(rate.get()))
 
     def refresh_color(_event=None):
-        hdr = any(variable.get() and group.importable and group.kind == 'hdr' for group, variable in rows)
+        checked = [group for group, variable in rows if variable.get() and group.importable]
+        icc_names = list(dict.fromkeys(group.icc_name for group in checked if group.icc_name))
+        if icc_names:
+            icc_warning.configure(text=tr('sequence.icc_warning', profile=' / '.join(icc_names)))
+            if not icc_warning.winfo_ismapped():
+                icc_warning.pack(anchor='w', pady=(4, 0))
+        elif icc_warning.winfo_ismapped():
+            icc_warning.pack_forget()
+        hdr = any(group.kind == 'hdr' for group in checked)
         if not hdr:
             for widget in (color_row, hint, note):
                 if widget.winfo_ismapped():
@@ -218,7 +232,12 @@ def ask_sequence(parent, selected):
             color_row.pack(fill='x', pady=(8, 0))
         if not hint.winfo_ismapped():
             hint.pack(anchor='w', pady=(4, 0))
-        if color_box.get().strip() in hdr_labels:
+        selected_label = color_box.get().strip()
+        selected_profile = (
+            _HDR_PROFILES[hdr_labels.index(selected_label)]
+            if selected_label in hdr_labels else ''
+        )
+        if selected_profile in HDR_COLOR_PROFILES:
             if not note.winfo_ismapped():
                 note.pack(anchor='w', pady=(4, 0))
         elif note.winfo_ismapped():

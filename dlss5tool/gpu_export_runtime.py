@@ -42,7 +42,8 @@ def load_components(root=None):
 
 
 def eligible(width,height,*,use_nvenc=None,nvenc_preset='p5',hdr_metadata=None,
-             rate_control='quality',quality_profile='high',output_size=None,codec='auto',**_):
+             rate_control='quality',quality_profile='high',output_size=None,codec='auto',
+             sdr_color_space='bt709',**_):
     from dlss5tool.video_export import classify_color_info,resolve_encoder_size
     if os.name!='nt' or use_nvenc is False:return False
     ow,oh=resolve_encoder_size(width,height,output_size)
@@ -52,7 +53,9 @@ def eligible(width,height,*,use_nvenc=None,nvenc_preset='p5',hdr_metadata=None,
     if hdr and hdr['is_hdr']:
         return (min(width,height)>=16 and hdr['color_primaries']=='bt2020'
                 and hdr['color_space']=='bt2020nc' and codec in ('auto','hevc'))
-    return codec in ('auto','h264')
+    # Shipped sdr-yuv.ptx / encoder.dll currently implement legacy untagged BT.601.
+    # Keep tagged BT.709 SDR on FFmpeg NVENC/CPU until native SDR BT.709 binaries ship.
+    return sdr_color_space=='legacy' and codec in ('auto','h264')
 
 
 def create_video_writer(output_path,width,height,fps,*args,gpu_options=None,cancel=None,**kwargs):

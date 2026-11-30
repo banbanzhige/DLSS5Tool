@@ -53,6 +53,7 @@ def main():
             settings=dict(host_backend='v2',host_auto_fallback=False,host_in_flight=1,
                 guidance_mode=0,intensity=.5,local_tone=.5,local_struct=.5,skin_struct=.5,
                 hdr_mode=True,output_mix=1,output_view=0,host_zero_fast_path=True,
+                sdr_color_space='bt709' if hdr else 'legacy',
                 nr_quality={'total':.8,'color':.7},nr_residual={'residualSaturation':.6})
             for route in (('generic','gui') if hdr else ('generic',)):
                 events.clear();output=task/f'pipeline-{args.label}-{route}-{profile}.mp4'

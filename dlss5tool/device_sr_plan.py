@@ -3,6 +3,9 @@ from dlss5tool import appearance
 
 
 def eligible_settings(settings):
+    from dlss5tool.sequence_export import is_sequence_output_container
+    if is_sequence_output_container(settings.get('resolved_container') or settings.get('output_container')):
+        return False
     bypass = appearance.enhancement_bypass(settings)
     neutral = bypass is not None or (not appearance.active(settings)
         and settings.get('output_mix', 1) == 1 and settings.get('guidance_mode', 0) == 0)

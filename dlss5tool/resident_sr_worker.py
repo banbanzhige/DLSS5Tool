@@ -104,6 +104,7 @@ def run(request, notify):
                     sdr_ptx=components['sdr_ptx'], cuda_session=cuda, device_input=True,
                     hdr_ptx=components.get('hdr_ptx'), hdr_metadata=plan.get('hdr_metadata'),
                     device_ordinal=plan['adapter']['cuda_index'], use_nvenc=True,
+                    sdr_color_space=components.get('sdr_color_space', 'legacy'),
                     nvenc_preset='p5', rate_control='quality', quality_profile=plan['quality'], codec='hevc' if hdr else 'h264')
             def encode_frame(pixels, source_index=None, kind='real'):
                 if request.get('audit'):

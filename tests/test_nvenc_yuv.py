@@ -9,7 +9,7 @@ from dlss5tool.nvenc_yuv import _PacketInfo
 
 class NativeYuvContractTests(unittest.TestCase):
     def test_layout_sizes_and_rate(self):
-        c=frame_encoding_contract(320,180,30000/1001,320,180)
+        c=frame_encoding_contract(320,180,30000/1001,320,180,sdr_color_space='legacy')
         cfg=config_from_contract(c,320,180,codec='h264')
         self.assertEqual((cfg.fps_num,cfg.fps_den),(30000,1001))
         self.assertEqual(cfg.frame_bytes,86400)
@@ -18,7 +18,9 @@ class NativeYuvContractTests(unittest.TestCase):
         self.assertEqual((cfg.codec,cfg.layout,cfg.frame_bytes),(2,'p010le',172800))
 
     def test_no_silent_unsupported_color_or_bitrate_conversion(self):
-        c=frame_encoding_contract(320,180,24,320,180)
+        bt709=frame_encoding_contract(320,180,24,320,180)
+        with self.assertRaises(ValueError):config_from_contract(bt709,320,180,codec='h264')
+        c=frame_encoding_contract(320,180,24,320,180,sdr_color_space='legacy')
         with self.assertRaises(ValueError):config_from_contract(c,320,180,codec='hevc')
         with self.assertRaises(ValueError):config_from_contract(c,320,180,codec='h264',rate_control='bitrate')
         meta=dict(color_transfer='smpte2084',color_primaries='bt709',color_space='bt709')

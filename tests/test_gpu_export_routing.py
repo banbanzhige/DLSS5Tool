@@ -62,11 +62,70 @@ class RoutingTests(unittest.TestCase):
             create_video_writer('out.mp4',1920,1080,24)
             load.assert_not_called();legacy.assert_called_once()
 
+    def test_tagged_bt709_sdr_routes_to_ffmpeg_until_native_bt709_ships(self):
+        self.assertFalse(eligible(1920,1080))
+        self.assertTrue(eligible(1920,1080,sdr_color_space='legacy'))
+        with patch('dlss5tool.gpu_export_runtime.load_components') as load, \
+             patch('dlss5tool.video_export.FFmpegVideoWriter') as legacy:
+            create_video_writer('out.mp4',1920,1080,24,gpu_options={'sdr_ptx':'ptx'})
+            load.assert_not_called();legacy.assert_called_once()
+
+    def test_explicit_legacy_reaches_the_native_writer(self):
+        from dlss5tool.gpu_video_export import NativeGpuVideoWriter
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch("dlss5tool.gpu_video_export.CudaSession") as cuda, \
+                patch("dlss5tool.gpu_video_export.CudaSdrConverter.from_contract") as converter, \
+                patch("dlss5tool.gpu_video_export.NativeYuvEncoder"), \
+                patch("dlss5tool.gpu_video_export.PacketVideoWriter"):
+            cuda.return_value.device.value = 0
+            writer = NativeGpuVideoWriter(
+                Path(tmp) / "legacy.mp4", 320, 180, 24,
+                native_library="encoder.dll", sdr_ptx="sdr.ptx", sdr_color_space="legacy",
+            )
+            try:
+                self.assertEqual(writer.frame_contract.output_color_args, ())
+                converter.assert_called_once_with("sdr.ptx", writer.frame_contract)
+            finally:
+                writer.abort()
+
+    def test_legacy_factory_routes_to_native_process_with_its_contract(self):
+        components = {"native_library": "encoder.dll", "sdr_ptx": "sdr.ptx"}
+        with patch("dlss5tool.gpu_export_runtime.eligible", return_value=True), \
+                patch("dlss5tool.video_export.find_ffmpeg", return_value="ffmpeg"), \
+                patch("dlss5tool.video_export.select_video_encoder", return_value=("h264", True)), \
+                patch("dlss5tool.gpu_export_process.ProcessGpuVideoWriter") as process_writer:
+            writer = create_video_writer(
+                "out.mp4", 320, 180, 24, gpu_options=components, sdr_color_space="legacy",
+            )
+        self.assertIs(writer, process_writer.return_value)
+        process_writer.assert_called_once_with(
+            "out.mp4", 320, 180, 24, cancel=None, device_ordinal=0,
+            sdr_color_space="legacy", **components,
+        )
+
+    def test_legacy_factory_fallback_passes_contract_to_ffmpeg(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp) / "legacy.mp4"
+            writer = create_video_writer(
+                destination, 64, 32, 24, gpu_options={"sdr_ptx": "unused"},
+                use_nvenc=False, sdr_color_space="legacy",
+            )
+            try:
+                self.assertFalse(writer.uses_nvenc)
+                self.assertEqual(writer.frame_contract.output_color_args, ())
+                writer.write(np.zeros((32, 64, 3), np.uint8))
+                writer.finish()
+                self.assertTrue(destination.is_file())
+            finally:
+                writer.abort()
+
     def test_native_capability_probe_can_select_original_software(self):
-        with patch('dlss5tool.video_export.select_video_encoder',return_value=('h264',False)), \
+        hdr=dict(color_transfer='smpte2084',color_primaries='bt2020',color_space='bt2020nc')
+        with patch('dlss5tool.video_export.select_video_encoder',return_value=('hevc',False)), \
              patch('dlss5tool.video_export.find_ffmpeg',return_value='ffmpeg'), \
              patch('dlss5tool.video_export.FFmpegVideoWriter') as legacy:
-            create_video_writer('out.mp4',320,180,24,gpu_options={'sdr_ptx':'ptx'})
+            create_video_writer('out.mp4',1920,1080,24,hdr_metadata=hdr,gpu_options={'hdr_ptx':'ptx'})
             legacy.assert_called_once()
 
 
